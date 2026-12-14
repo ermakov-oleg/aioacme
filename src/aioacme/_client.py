@@ -1,12 +1,12 @@
 import hashlib
 import sys
 from base64 import b64decode
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Callable, Sequence
+from dataclasses import fields
 from datetime import datetime, timezone
 from ssl import SSLContext
 from types import TracebackType
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, TypeVar
 
 import anyio
 import httpx
@@ -31,13 +31,16 @@ from aioacme._messages import (
 )
 from aioacme._models import (
     Account,
+    AccountBody,
     AccountStatus,
     Authorization,
+    AuthorizationBody,
     Challenge,
     Error,
     ExternalAccountBinding,
     Identifier,
     Order,
+    OrderBody,
     RevocationReason,
 )
 from aioacme._types import PrivateKeyTypes
@@ -48,11 +51,16 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import Self
 
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
+
+_T = TypeVar('_T')
+
 _directory_serializer = serpyco_rs.Serializer(Directory, camelcase_fields=True, codec=serpyco_rs.JSON)
-_account_serializer = serpyco_rs.Serializer(Account, camelcase_fields=True, codec=serpyco_rs.JSON)
+_account_serializer = serpyco_rs.Serializer(AccountBody, camelcase_fields=True, codec=serpyco_rs.JSON)
 _error_serializer = serpyco_rs.Serializer(Error, camelcase_fields=True, codec=serpyco_rs.JSON)
-_authorization_serializer = serpyco_rs.Serializer(Authorization, camelcase_fields=True, codec=serpyco_rs.JSON)
-_order_serializer = serpyco_rs.Serializer(Order, camelcase_fields=True, codec=serpyco_rs.JSON)
+_authorization_serializer = serpyco_rs.Serializer(AuthorizationBody, camelcase_fields=True, codec=serpyco_rs.JSON)
+_order_serializer = serpyco_rs.Serializer(OrderBody, camelcase_fields=True, codec=serpyco_rs.JSON)
 _challenge_serializer = serpyco_rs.Serializer(Challenge, camelcase_fields=True, codec=serpyco_rs.JSON)
 
 _new_account_request_serializer = serpyco_rs.Serializer(
@@ -150,8 +158,8 @@ class Client:
             jwk = None
 
         response = await self._request(url=url, payload=payload, jwk=jwk)
-        account = replace(
-            _account_serializer.load(response.content), uri=self.account_uri or response.headers['Location']
+        account = _with_uri(
+            Account, _account_serializer.load(response.content), uri=self.account_uri or response.headers['Location']
         )
         self.account_uri = account.uri
         return account
@@ -168,7 +176,7 @@ class Client:
         uri = await self._get_account_uri()
         request = UpdateAccountRequest(contact=list(contact) if contact is not None else None, status=status)
         response = await self._request(url=uri, payload=_update_account_request_serializer.dump(request))
-        return replace(_account_serializer.load(response.content), uri=uri)
+        return _with_uri(Account, _account_serializer.load(response.content), uri=uri)
 
     async def new_order(
         self,
@@ -188,7 +196,7 @@ class Client:
 
         request = NewOrderRequest(identifiers=list(identifiers), not_before=not_before, not_after=not_after)
         response = await self._request(url, payload=_new_order_request_serializer.dump(request))
-        return replace(_order_serializer.load(response.content), uri=response.headers['Location'])
+        return _with_uri(Order, _order_serializer.load(response.content), uri=response.headers['Location'])
 
     async def get_order(self, order_uri: str) -> Order:
         """
@@ -197,7 +205,7 @@ class Client:
         :param order_uri: order URI.
         """
         response = await self._request(order_uri)
-        return replace(_order_serializer.load(response.content), uri=order_uri)
+        return _with_uri(Order, _order_serializer.load(response.content), uri=order_uri)
 
     async def get_authorization(self, authorization_uri: str) -> Authorization:
         """
@@ -206,7 +214,7 @@ class Client:
         :param authorization_uri: authorization URI.
         """
         response = await self._request(authorization_uri)
-        return replace(_authorization_serializer.load(response.content), uri=authorization_uri)
+        return _with_uri(Authorization, _authorization_serializer.load(response.content), uri=authorization_uri)
 
     def get_dns_challenge_domain(self, domain: str) -> str:
         """
@@ -249,7 +257,7 @@ class Client:
         """
         request = DeactivateAuthorizationRequest()
         response = await self._request(uri, payload=_deactivate_authorization_request_serializer.dump(request))
-        return replace(_authorization_serializer.load(response.content), uri=uri)
+        return _with_uri(Authorization, _authorization_serializer.load(response.content), uri=uri)
 
     async def finalize_order(self, finalize: str, csr: x509.CertificateSigningRequest) -> Order:
         """
@@ -260,7 +268,7 @@ class Client:
         """
         request = FinalizeOrderRequest(csr=b64_encode(csr.public_bytes(serialization.Encoding.DER)).decode('ascii'))
         response = await self._request(finalize, payload=_finalize_order_request_serializer.dump(request))
-        return replace(_order_serializer.load(response.content), uri=response.headers['Location'])
+        return _with_uri(Order, _order_serializer.load(response.content), uri=response.headers['Location'])
 
     async def get_certificate(self, certificate: str) -> bytes:
         """
@@ -402,3 +410,7 @@ class Client:
     ) -> None:
         with anyio.CancelScope(shield=True):
             await self.close()
+
+
+def _with_uri(cls: Callable[..., _T], body: 'DataclassInstance', *, uri: str) -> _T:
+    return cls(uri=uri, **{field.name: getattr(body, field.name) for field in fields(body)})

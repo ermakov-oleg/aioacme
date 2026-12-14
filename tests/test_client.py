@@ -286,3 +286,11 @@ async def test_get_terms_of_service__null_directory_meta__returns_none(client):
         mock.get(_DIRECTORY_URL).respond(json={**_DIRECTORY, 'meta': None})
 
         assert await client.get_terms_of_service() is None
+
+
+async def test_get_order__uri_in_response_body__uses_requested_uri(client, acme_mock):
+    acme_mock.post(_ORDER_URI).respond(status_code=200, headers={'Replay-Nonce': 'next'}, json={**_ORDER, 'uri': None})
+
+    order = await client.get_order(_ORDER_URI)
+
+    assert order.uri == _ORDER_URI
