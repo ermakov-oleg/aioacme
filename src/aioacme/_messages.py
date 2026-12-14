@@ -1,5 +1,6 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 from aioacme._jwk import JWK
 from aioacme._jws import Jws
@@ -18,7 +19,7 @@ class Directory:
     new_order: str
     revoke_cert: str
     key_change: str
-    meta: DirectoryMeta = field(default_factory=DirectoryMeta)
+    meta: DirectoryMeta | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -30,7 +31,7 @@ class NewAccountRequest:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UpdateAccountRequest:
     contact: list[str] | None = None
-    status: AccountStatus | None = None
+    status: Literal[AccountStatus.deactivated] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -58,7 +59,7 @@ class ChallengeResponseRequest:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DeactivateAuthorizationRequest:
-    status: AuthorizationStatus
+    status: Literal[AuthorizationStatus.deactivated] = AuthorizationStatus.deactivated
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

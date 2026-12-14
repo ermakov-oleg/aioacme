@@ -33,7 +33,6 @@ from aioacme._models import (
     Account,
     AccountStatus,
     Authorization,
-    AuthorizationStatus,
     Challenge,
     Error,
     ExternalAccountBinding,
@@ -66,12 +65,18 @@ _key_change_request_serializer = serpyco_rs.Serializer(KeyChangeRequest, camelca
 _new_order_request_serializer = serpyco_rs.Serializer(
     NewOrderRequest, camelcase_fields=True, omit_none=True, codec=serpyco_rs.JSON
 )
-_finalize_order_request_serializer = serpyco_rs.Serializer(FinalizeOrderRequest, codec=serpyco_rs.JSON)
-_challenge_response_request_serializer = serpyco_rs.Serializer(ChallengeResponseRequest, codec=serpyco_rs.JSON)
-_deactivate_authorization_request_serializer = serpyco_rs.Serializer(
-    DeactivateAuthorizationRequest, codec=serpyco_rs.JSON
+_finalize_order_request_serializer = serpyco_rs.Serializer(
+    FinalizeOrderRequest, camelcase_fields=True, codec=serpyco_rs.JSON
 )
-_revoke_certificate_request_serializer = serpyco_rs.Serializer(RevokeCertificateRequest, codec=serpyco_rs.JSON)
+_challenge_response_request_serializer = serpyco_rs.Serializer(
+    ChallengeResponseRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
+_deactivate_authorization_request_serializer = serpyco_rs.Serializer(
+    DeactivateAuthorizationRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
+_revoke_certificate_request_serializer = serpyco_rs.Serializer(
+    RevokeCertificateRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
 
 
 class Client:
@@ -114,7 +119,8 @@ class Client:
         self._get_nonce_lock = anyio.Lock()
 
     async def get_terms_of_service(self) -> str | None:
-        return (await self._get_directory()).meta.terms_of_service
+        meta = (await self._get_directory()).meta
+        return meta.terms_of_service if meta else None
 
     async def get_account(self) -> Account:
         """
@@ -241,7 +247,7 @@ class Client:
 
         :param uri: authorization URI.
         """
-        request = DeactivateAuthorizationRequest(status=AuthorizationStatus.deactivated)
+        request = DeactivateAuthorizationRequest()
         response = await self._request(uri, payload=_deactivate_authorization_request_serializer.dump(request))
         return replace(_authorization_serializer.load(response.content), uri=uri)
 

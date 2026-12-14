@@ -5,9 +5,13 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 import respx
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, hmac, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 import aioacme
+from aioacme._jwk import dump_jwk, make_jwk
 
 _DIRECTORY_URL = 'https://acme.test/dir'
 _NEW_NONCE_URL = 'https://acme.test/new-nonce'
@@ -30,9 +34,16 @@ _ORDER = {
 }
 
 
+def _b64_decode(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+
+
+def _jws_protected(request: httpx.Request) -> dict:
+    return json.loads(_b64_decode(json.loads(request.content)['protected']))
+
+
 def _jws_payload(request: httpx.Request) -> bytes:
-    payload = json.loads(request.content)['payload']
-    return base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4))
+    return _b64_decode(json.loads(request.content)['payload'])
 
 
 @pytest.fixture
@@ -188,3 +199,90 @@ async def test_get_terms_of_service__directory_meta__returns_terms_of_service(cl
 
 async def test_get_terms_of_service__no_directory_meta__returns_none(client, acme_mock):
     assert await client.get_terms_of_service() is None
+
+
+async def test_get_account__external_account_binding__sends_jwk_signed_with_mac_key(acme_mock):
+    new_account_url = _DIRECTORY['newAccount']
+    mac_key = b'mac-key'
+    route = acme_mock.post(new_account_url).respond(
+        status_code=201, headers={'Replay-Nonce': 'next', 'Location': _ACCOUNT_URI}, json={'status': 'valid'}
+    )
+    async with aioacme.Client(
+        account_key=ec.generate_private_key(ec.SECP256R1()),
+        directory_url=_DIRECTORY_URL,
+        external_account_binding=aioacme.ExternalAccountBinding(kid='eab-kid', mac_key=mac_key),
+    ) as client:
+        account = await client.get_account()
+
+    request = route.calls.last.request
+    protected = _jws_protected(request)
+    assert 'kid' not in protected
+    payload = json.loads(_jws_payload(request))
+    assert payload['termsOfServiceAgreed'] is True
+    eab = payload['externalAccountBinding']
+    assert json.loads(_b64_decode(eab['protected'])) == {'url': new_account_url, 'kid': 'eab-kid', 'alg': 'HS256'}
+    assert json.loads(_b64_decode(eab['payload'])) == protected['jwk']
+    mac = hmac.HMAC(mac_key, hashes.SHA256())
+    mac.update(f'{eab["protected"]}.{eab["payload"]}'.encode())
+    mac.verify(_b64_decode(eab['signature']))
+    assert account.uri == _ACCOUNT_URI
+
+
+async def test_change_key__sends_key_change_request_signed_with_new_key(client, acme_mock):
+    key_change_url = _DIRECTORY['keyChange']
+    route = acme_mock.post(key_change_url).respond(status_code=200, headers={'Replay-Nonce': 'next'})
+    old_key = client.account_key
+    new_key = ec.generate_private_key(ec.SECP384R1())
+
+    await client.change_key(new_key)
+
+    request = route.calls.last.request
+    assert _jws_protected(request)['kid'] == _ACCOUNT_URI
+    inner_jws = json.loads(_jws_payload(request))
+    assert json.loads(_b64_decode(inner_jws['protected'])) == {
+        'url': key_change_url,
+        'jwk': json.loads(dump_jwk(make_jwk(new_key))),
+        'alg': 'ES384',
+    }
+    assert json.loads(_b64_decode(inner_jws['payload'])) == {
+        'account': _ACCOUNT_URI,
+        'oldKey': json.loads(dump_jwk(make_jwk(old_key))),
+    }
+    assert client.account_key is new_key
+
+
+async def test_revoke_certificate__certificate_key__sends_jwk_and_numeric_reason(client, acme_mock):
+    route = acme_mock.post(_DIRECTORY['revokeCert']).respond(status_code=200, headers={'Replay-Nonce': 'next'})
+    certificate_key = ec.generate_private_key(ec.SECP256R1())
+    certificate = _self_signed_certificate(certificate_key)
+
+    await client.revoke_certificate(certificate, key=certificate_key, reason=aioacme.RevocationReason.key_compromise)
+
+    request = route.calls.last.request
+    protected = _jws_protected(request)
+    assert 'kid' not in protected
+    assert protected['jwk'] == json.loads(dump_jwk(make_jwk(certificate_key)))
+    der = base64.urlsafe_b64encode(certificate.public_bytes(serialization.Encoding.DER)).rstrip(b'=')
+    assert _jws_payload(request) == b'{"certificate":"' + der + b'","reason":1}'
+
+
+def _self_signed_certificate(key: ec.EllipticCurvePrivateKey) -> x509.Certificate:
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'example.com')])
+    now = datetime.now(timezone.utc)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+
+
+async def test_get_terms_of_service__null_directory_meta__returns_none(client):
+    with respx.mock() as mock:
+        mock.get(_DIRECTORY_URL).respond(json={**_DIRECTORY, 'meta': None})
+
+        assert await client.get_terms_of_service() is None
